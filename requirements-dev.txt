@@ -1,0 +1,12 @@
+# Development and Testing Dependencies
+pylint>=4.0.0
+black>=25.0.0
+pytest>=9.0.0
+pytest-asyncio>=1.0.0
+mypy>=1.18.0
+isort>=7.0.0
+flake8>=7.0.0
+autopep8>=2.3.0
+pytest-cov>=4.0.0
+httpx>=0.25.0  # For testing FastAPI endpoints
+
