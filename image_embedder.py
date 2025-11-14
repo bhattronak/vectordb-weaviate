@@ -77,6 +77,34 @@ class ImageEmbedder:
             logger.error(f"Failed to generate embedding: {e}")
             raise
 
+    async def embed_text(self, text: str) -> List[float]:
+        """
+        Generate embedding for text using the same CLIP model
+        
+        Args:
+            text: Text string to embed
+            
+        Returns:
+            List of floats representing the text embedding
+        """
+        try:
+            # Generate embedding
+            if hasattr(self, "use_transformers") and self.use_transformers:
+                # Using transformers library
+                inputs = self.processor(text=[text], return_tensors="pt", padding=True).to(self.device)
+                with torch.no_grad():
+                    text_features = self.model.get_text_features(**inputs)
+                    embedding = text_features.cpu().numpy()[0].tolist()
+            else:
+                # Using sentence-transformers - encode text directly
+                embedding = self.model.encode(text, convert_to_numpy=True).tolist()
+            
+            return embedding
+            
+        except Exception as e:
+            logger.error(f"Failed to generate text embedding: {e}")
+            raise
+
     def get_embedding_dimension(self) -> int:
         """Get the dimension of the embeddings"""
         # CLIP ViT-B/32 produces 512-dimensional embeddings

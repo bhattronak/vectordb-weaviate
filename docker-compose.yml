@@ -13,7 +13,8 @@ services:
     - 8080:8080
     - 50051:50051
     volumes:
-    - weaviate_data:/var/lib/weaviate
+    - /disk102/weaviate_data:/var/lib/weaviate  # Myntra 5 lakh images stored at this volume.
+    # - /disk102/weaviate_data/v1:/var/lib/weaviate
     restart: on-failure:0
     environment:
       CLIP_INFERENCE_API: 'http://multi2vec-clip:8080'
@@ -22,12 +23,14 @@ services:
       SUM_INFERENCE_API: 'http://sum-transformers:8080'
       SPELLCHECK_INFERENCE_API: 'http://text-spellcheck:8080'
       OPENAI_APIKEY: ${OPENAI_API_KEY}
-      QUERY_DEFAULTS_LIMIT: 25
+      QUERY_DEFAULTS_LIMIT: 100
       AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: 'true'
       PERSISTENCE_DATA_PATH: '/var/lib/weaviate'
       DEFAULT_VECTORIZER_MODULE: 'multi2vec-clip'
       ENABLE_MODULES: 'multi2vec-clip,qna-transformers,ner-transformers,sum-transformers,text-spellcheck,ref2vec-centroid,generative-openai'
       CLUSTER_HOSTNAME: 'node1'
+      DISK_USE_WARNING_PERCENTAGE: '96'
+      DISK_USE_READONLY_PERCENTAGE: '98'
   multi2vec-clip:
     image: cr.weaviate.io/semitechnologies/multi2vec-clip:sentence-transformers-clip-ViT-B-32
     environment:
@@ -46,6 +49,4 @@ services:
       ENABLE_CUDA: '0'
   text-spellcheck:
     image: cr.weaviate.io/semitechnologies/text-spellcheck-model:pyspellchecker-en
-volumes:
-  weaviate_data:
 ...

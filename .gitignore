@@ -1,0 +1,38 @@
+venv/
+
+# Log files
+*.log
+*.log.*
+fastapi_local.log
+upload_local.log
+upload_local_resume.log
+upload_safe_output.log
+upload_ultra_output.log
+deletion_log.txt
+
+# Progress and temporary files
+upload_progress_safe.json
+upload_progress_safe.json.tmp
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Environment variables
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db

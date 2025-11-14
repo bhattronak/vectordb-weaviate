@@ -19,26 +19,39 @@ class WeaviateClient:
     """Client for interacting with Weaviate vector database"""
 
     def __init__(self):
-        # Weaviate Cloud configuration from environment variables
-        self.rest_endpoint = os.getenv(
-            "WEAVIATE_REST_ENDPOINT",
-            "yb5wkhpir2a5nj7l3qmxiq.c0.asia-southeast1.gcp.weaviate.cloud",
-        )
-        self.api_key = os.getenv(
-            "WEAVIATE_API_KEY",
-            "azNhcDBFZGdSMFloTHU4WV95ZUM2R0xteUJjelNjaTJKTVNHM01QdXNJZEtkdDM4SzdLSGVJRTBIQllnPV92MjAw",
-        )
-
-        # Validate that API key is set
-        if not self.api_key or self.api_key == "your-weaviate-api-key-here":
-            logger.warning(
-                "Weaviate API key not properly configured. Please set WEAVIATE_API_KEY in .env file"
+        # Check if we should use local Docker instance or Weaviate Cloud
+        use_local = os.getenv("USE_LOCAL_WEAVIATE", "true").lower() == "true"
+        
+        if use_local:
+            # Connect to local Docker instance
+            logger.info("Connecting to local Weaviate instance at localhost:8080")
+            self.client = weaviate.connect_to_local(
+                host="localhost",
+                port=8080,
+                grpc_port=50051,
+            )
+        else:
+            # Weaviate Cloud configuration from environment variables
+            self.rest_endpoint = os.getenv(
+                "WEAVIATE_REST_ENDPOINT",
+                "yb5wkhpir2a5nj7l3qmxiq.c0.asia-southeast1.gcp.weaviate.cloud",
+            )
+            self.api_key = os.getenv(
+                "WEAVIATE_API_KEY",
+                "azNhcDBFZGdSMFloTHU4WV95ZUM2R0xteUJzelNjaTJKTVNHM01QdXNJZEtkdDM4SzdLSGVJRTBIQllnPV92MjAw",
             )
 
-        # Initialize Weaviate client (URL should not include protocol)
-        self.client = weaviate.connect_to_wcs(
-            cluster_url=self.rest_endpoint, auth_credentials=weaviate.auth.AuthApiKey(self.api_key)
-        )
+            # Validate that API key is set
+            if not self.api_key or self.api_key == "your-weaviate-api-key-here":
+                logger.warning(
+                    "Weaviate API key not properly configured. Please set WEAVIATE_API_KEY in .env file"
+                )
+
+            # Initialize Weaviate client (URL should not include protocol)
+            logger.info(f"Connecting to Weaviate Cloud at {self.rest_endpoint}")
+            self.client = weaviate.connect_to_wcs(
+                cluster_url=self.rest_endpoint, auth_credentials=weaviate.auth.AuthApiKey(self.api_key)
+            )
 
         self.collection_name = "Image"
 
@@ -459,6 +472,63 @@ class WeaviateClient:
         except Exception as e:
             logger.error(f"Failed to search by metadata: {e}", exc_info=True)
             return []
+
+    async def get_embedding(self, image_id: str) -> Optional[List[float]]:
+        """Retrieve the embedding vector for an image by ID"""
+        try:
+            # Use GraphQL to get the vector
+            gql_query = f"""
+            {{
+              Get {{
+                Image(
+                  where: {{
+                    path: ["id"],
+                    operator: Equal,
+                    valueText: "{image_id}"
+                  }}
+                ) {{
+                  _additional {{
+                    id
+                    vector
+                  }}
+                }}
+              }}
+            }}
+            """
+
+            logger.info(f"Fetching embedding for image ID: {image_id}")
+
+            # Execute query
+            gql_result = self.client.graphql_raw_query(gql_query)
+            result = gql_result.get if hasattr(gql_result, "get") else gql_result
+
+            # Parse results
+            if isinstance(result, dict):
+                objects = None
+                # Try direct access first (v4.4.0 format)
+                if "Image" in result:
+                    objects = result["Image"]
+                # Try nested format (newer versions)
+                elif (
+                    "data" in result
+                    and "Get" in result["data"]
+                    and "Image" in result["data"]["Get"]
+                ):
+                    objects = result["data"]["Get"]["Image"]
+
+                if objects and len(objects) > 0:
+                    obj = objects[0]  # Get first result
+                    vector = obj.get("_additional", {}).get("vector")
+                    if vector:
+                        logger.info(f"Successfully retrieved embedding with {len(vector)} dimensions")
+                        return vector
+
+            logger.warning(f"Embedding not found for image: {image_id}")
+            return None
+
+        except Exception as e:
+            logger.error(f"Failed to get embedding: {e}", exc_info=True)
+            return None
 
     async def get_stats(self) -> Dict[str, Any]:
         """Get collection statistics"""

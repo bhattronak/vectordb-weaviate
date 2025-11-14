@@ -78,7 +78,6 @@ async def upload_image(
     """
     Upload an image with optional metadata.
     The image will be embedded and stored in Weaviate.
-    Returns the most similar image from the database.
     """
     if weaviate_client is None or image_embedder is None:
         raise HTTPException(status_code=503, detail="Service is still initializing")
@@ -110,17 +109,11 @@ async def upload_image(
             image_bytes=image_bytes, embedding=embedding, metadata=metadata
         )
 
-        # Find most similar image (excluding the one we just uploaded)
-        logger.info("Searching for similar images")
-        similar_images = await weaviate_client.find_similar_images(
-            embedding=embedding, limit=1, exclude_id=image_id
-        )
-
         return ImageUploadResponse(
             image_id=image_id,
             filename=file.filename,
             message="Image uploaded successfully",
-            most_similar_image=similar_images[0] if similar_images else None,
+            most_similar_image=None,
         )
 
     except Exception as e:
@@ -212,6 +205,154 @@ async def search_similar_images(file: UploadFile = File(...), limit: int = Form(
         raise HTTPException(status_code=500, detail=f"Failed to search images: {str(e)}")
 
 
+@app.post("/search-semantic", response_model=List[SimilarImageResponse])
+async def search_semantic(query: str = Form(...), limit: int = Form(5)):
+    """
+    Semantic search for images using a text description.
+    Uses the same CLIP model to embed text and find semantically similar images.
+    
+    Example queries:
+    - "a dog playing in the park"
+    - "sunset over mountains"
+    - "red car"
+    """
+    if weaviate_client is None or image_embedder is None:
+        raise HTTPException(status_code=503, detail="Service is still initializing")
+    try:
+        # Generate text embedding using CLIP
+        logger.info(f"Generating text embedding for query: {query}")
+        embedding = await image_embedder.embed_text(query)
+
+        # Find similar images using text embedding
+        similar_images = await weaviate_client.find_similar_images(embedding=embedding, limit=limit)
+
+        return similar_images
+
+    except Exception as e:
+        logger.error(f"Error in semantic search: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to perform semantic search: {str(e)}")
+
+
+@app.post("/search-hybrid", response_model=List[SimilarImageResponse])
+async def search_hybrid(
+    file: UploadFile = File(...),
+    query: Optional[str] = Form(None),
+    limit: int = Form(5),
+    image_weight: float = Form(0.5),
+):
+    """
+    Hybrid search that combines both image and text embeddings.
+    
+    If an image is provided, it will be uploaded to the database first,
+    then used for similarity search.
+    
+    Parameters:
+    - file: Optional image to upload and search with
+    - query: Optional text query
+    - limit: Number of results to return
+    - image_weight: Weight for image embedding (0.0-1.0). Text weight = 1 - image_weight
+    
+    At least one of file or query must be provided.
+    If both are provided, their embeddings are combined using the specified weights.
+    The uploaded image will be excluded from search results.
+    """
+    if weaviate_client is None or image_embedder is None:
+        raise HTTPException(status_code=503, detail="Service is still initializing")
+    
+    # Check if file is actually provided (has filename) or query is provided
+    has_file = file and file.filename and file.filename.strip()
+    has_query = query and query.strip()
+    
+    if not has_file and not has_query:
+        raise HTTPException(
+            status_code=400, 
+            detail="At least one of 'file' or 'query' must be provided"
+        )
+    
+    if image_weight < 0 or image_weight > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="image_weight must be between 0.0 and 1.0"
+        )
+    
+    try:
+        embeddings = []
+        weights = []
+        uploaded_image_id = None
+        
+        # Upload and get image embedding if provided
+        if has_file:
+            # Validate file type
+            if not file.content_type or not file.content_type.startswith("image/"):
+                raise HTTPException(status_code=400, detail="File must be an image")
+
+            # Read image file
+            image_bytes = await file.read()
+            logger.info(f"Uploading image: {file.filename}")
+            
+            # Generate embedding
+            embedding = await image_embedder.embed_image(image_bytes)
+            
+            # Prepare minimal metadata for uploaded image
+            metadata = ImageMetadata(
+                filename=file.filename or "uploaded_image.jpg",
+                content_type=file.content_type,
+                title=None,
+                description=None,
+                tags=[],
+                category=None,
+            )
+            
+            # Upload image to database
+            uploaded_image_id = await weaviate_client.add_image(
+                image_bytes=image_bytes, 
+                embedding=embedding, 
+                metadata=metadata
+            )
+            logger.info(f"Image uploaded with ID: {uploaded_image_id}")
+            
+            embeddings.append(embedding)
+            weights.append(image_weight)
+        
+        # Get text embedding if provided
+        if has_query:
+            logger.info(f"Generating text embedding for query: {query}")
+            text_embedding = await image_embedder.embed_text(query)
+            embeddings.append(text_embedding)
+            weights.append(1.0 - image_weight if has_file else 1.0)
+        
+        # Combine embeddings with weights
+        import numpy as np
+        combined_embedding = np.zeros(len(embeddings[0]))
+        
+        for emb, weight in zip(embeddings, weights):
+            combined_embedding += np.array(emb) * weight
+        
+        # Normalize the combined embedding
+        norm = np.linalg.norm(combined_embedding)
+        if norm > 0:
+            combined_embedding = combined_embedding / norm
+        
+        # Find similar images (exclude the uploaded image if present)
+        similar_images = await weaviate_client.find_similar_images(
+            embedding=combined_embedding.tolist(), 
+            limit=limit + (1 if uploaded_image_id else 0),  # Get extra if we need to exclude one
+            exclude_id=uploaded_image_id
+        )
+        
+        # Ensure we return the requested number of results
+        if uploaded_image_id and len(similar_images) > limit:
+            similar_images = similar_images[:limit]
+
+        return similar_images
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error in hybrid search: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to perform hybrid search: {str(e)}")
+
+
 @app.get("/images/{image_id}")
 async def get_image(image_id: str):
     """Retrieve image metadata and base64 data by ID"""
@@ -225,6 +366,44 @@ async def get_image(image_id: str):
     except Exception as e:
         logger.error(f"Error retrieving image: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve image: {str(e)}")
+
+
+@app.get("/embeddings/{image_id}")
+async def get_embedding(image_id: str):
+    """
+    Retrieve the embedding vector for an image by its ID.
+    
+    Returns the embedding as a list of floats along with metadata about the vector.
+    
+    Parameters:
+    - image_id: The unique identifier of the image
+    
+    Returns:
+    - image_id: The ID of the image
+    - embedding: The embedding vector (list of floats)
+    - dimensions: The number of dimensions in the embedding
+    
+    Example:
+    - GET /embeddings/{image_id}
+    - Response: {"image_id": "...", "embedding": [0.1, 0.2, ...], "dimensions": 512}
+    """
+    if weaviate_client is None:
+        raise HTTPException(status_code=503, detail="Service is still initializing")
+    try:
+        embedding = await weaviate_client.get_embedding(image_id)
+        if embedding is None:
+            raise HTTPException(status_code=404, detail="Image or embedding not found")
+        
+        return {
+            "image_id": image_id,
+            "embedding": embedding,
+            "dimensions": len(embedding)
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving embedding: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve embedding: {str(e)}")
 
 
 @app.get("/download/{image_id}")
@@ -374,4 +553,4 @@ async def get_stats():
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=8002)
